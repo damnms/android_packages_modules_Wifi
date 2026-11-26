@@ -87,6 +87,7 @@ public class WifiCountryCode {
     private String mTelephonyCountryTimestamp = null;
     private String mScanCountryCode = null;
     private String mScanCountryTimestamp = null;
+    private boolean mScanCountryReconnectDone = false;
     private String mAllCmmReadyTimestamp = null;
     private int mDisconnectWifiToForceUpdateCount = 0;
 
@@ -496,6 +497,7 @@ public class WifiCountryCode {
             // connection and the new channels become usable for roaming.
             Log.i(TAG, "Driver has no country code yet, sending scan country while connected");
             setCountryCodeWhileConnected(best);
+            reconnectOnceForNewChannelsIfIdle();
         } else {
             Log.d(TAG, "Scan country " + best + " is applied at the next disconnect");
         }
@@ -509,6 +511,32 @@ public class WifiCountryCode {
                 }
                 Log.d(TAG, "Failed to set country code while connected to " + country);
             }
+        }
+    }
+
+    /**
+     * The first connection after Wi-Fi start uses a partial scan made before any country
+     * was known, so it lands on 2.4 GHz even when the network also runs on 5 GHz channels
+     * that need a country. Network selection keeps a sufficient connection afterwards.
+     * Like the telephony update, disconnect once (per boot) while there is little traffic;
+     * the next connection scans with the new channels.
+     */
+    private void reconnectOnceForNewChannelsIfIdle() {
+        if (mScanCountryReconnectDone) return;
+        for (ClientModeManager cmm :
+                mActiveModeWarden.getInternetConnectivityClientModeManagers()) {
+            if (!cmm.isConnected()) continue;
+            WifiInfo wifiInfo = cmm.syncRequestConnectionInfo();
+            if (wifiInfo.getFrequency() >= 5000) continue;
+            if (wifiInfo.getSuccessfulTxPacketsPerSecond() >= PKT_COUNT_HIGH_PKT_PER_SEC
+                    || wifiInfo.getSuccessfulRxPacketsPerSecond()
+                    >= PKT_COUNT_HIGH_PKT_PER_SEC) {
+                Log.d(TAG, "Busy on 2.4 GHz, scan country channels used at the next connect");
+                continue;
+            }
+            Log.i(TAG, "Reconnecting once to use the channels of the scan country");
+            mScanCountryReconnectDone = true;
+            cmm.disconnect();
         }
     }
 
@@ -584,6 +612,7 @@ public class WifiCountryCode {
         pw.println("mOverrideCountryCode: " + mOverrideCountryCode);
         pw.println("mScanCountryCode: " + mScanCountryCode);
         pw.println("mScanCountryTimestamp: " + mScanCountryTimestamp);
+        pw.println("mScanCountryReconnectDone: " + mScanCountryReconnectDone);
         pw.println("mAllCmmReadyTimestamp: " + mAllCmmReadyTimestamp);
         pw.println("isAllCmmReady: " + isAllCmmReady());
         pw.println("mAmmToReadyForChangeMap: " + mAmmToReadyForChangeMap);
