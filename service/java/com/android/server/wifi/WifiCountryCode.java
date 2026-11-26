@@ -21,6 +21,7 @@ import static com.android.server.wifi.WifiSettingsConfigStore.WIFI_DEFAULT_COUNT
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.content.Context;
+import android.net.wifi.ScanResult;
 import android.net.wifi.WifiInfo;
 import android.os.SystemProperties;
 import android.telephony.TelephonyManager;
@@ -37,6 +38,8 @@ import java.io.PrintWriter;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -82,8 +85,15 @@ public class WifiCountryCode {
     private String mLastActiveDriverCountryCode = null;
     private long mDriverCountryCodeUpdatedTimestamp = 0;
     private String mTelephonyCountryTimestamp = null;
+    private String mScanCountryCode = null;
+    private String mScanCountryTimestamp = null;
     private String mAllCmmReadyTimestamp = null;
     private int mDisconnectWifiToForceUpdateCount = 0;
+
+    /** 802.11d Country information element. */
+    private static final int EID_COUNTRY = 7;
+    /** Access points that must report a country before it is used. */
+    private static final int MIN_SCAN_COUNTRY_BSSIDS = 2;
 
     private class ModeChangeCallbackInternal implements ActiveModeWarden.ModeChangeCallback {
         @Override
@@ -428,6 +438,98 @@ public class WifiCountryCode {
     }
 
     /**
+     * Derive the country code from the 802.11d Country element of nearby access points
+     * (config_wifiCountryCodeFromScanResults). A country is used when at least
+     * MIN_SCAN_COUNTRY_BSSIDS access points report it and more than half of all access
+     * points with a Country element agree; "XX" and "ZZ" are ignored. The last country is
+     * kept until another one wins. Override and telephony take precedence.
+     *
+     * Every beacon carries the Country element, so partial scans (e.g. the connected scans
+     * on known channels) count as well.
+     *
+     * @param scanResults results of a single scan
+     */
+    public synchronized void updateCountryCodeFromScanResults(ScanResult[] scanResults) {
+        if (scanResults == null || !mContext.getResources()
+                .getBoolean(R.bool.config_wifiCountryCodeFromScanResults)) {
+            return;
+        }
+        Map<String, Set<String>> bssidsByCountry = new HashMap<>();
+        int total = 0;
+        for (ScanResult result : scanResults) {
+            String country = getCountryFromInformationElements(result.informationElements);
+            if (country == null || result.BSSID == null) continue;
+            Set<String> bssids = bssidsByCountry.get(country);
+            if (bssids == null) {
+                bssids = new HashSet<>();
+                bssidsByCountry.put(country, bssids);
+            }
+            if (bssids.add(result.BSSID)) total++;
+        }
+        String best = null;
+        int bestCount = 0;
+        for (Map.Entry<String, Set<String>> entry : bssidsByCountry.entrySet()) {
+            if (entry.getValue().size() > bestCount) {
+                best = entry.getKey();
+                bestCount = entry.getValue().size();
+            }
+        }
+        if (best == null || bestCount < MIN_SCAN_COUNTRY_BSSIDS || bestCount * 2 <= total) {
+            if (DBG && total > 0) Log.d(TAG, "No scan country majority: " + bssidsByCountry);
+            return;
+        }
+        if (best.equals(mScanCountryCode)) return;
+        Log.i(TAG, "Country code from scan results: " + best + " (" + bestCount + " of "
+                + total + " access points)");
+        mScanCountryCode = best;
+        mScanCountryTimestamp = FORMATTER.format(new Date(System.currentTimeMillis()));
+        if (mOverrideCountryCode != null || mTelephonyCountryCode != null) {
+            return;
+        }
+        if (isAllCmmReady()) {
+            updateCountryCode(false);
+        } else if (mDriverCountryCode == null
+                || mDriverCountryCode.equalsIgnoreCase(mWorldModeCountryCode)) {
+            // Already connected before any country was known (right after boot): the driver
+            // is still on its world mode and would only get the code at the next disconnect.
+            // Send it now; drivers that apply it without a forced disassociation keep the
+            // connection and the new channels become usable for roaming.
+            Log.i(TAG, "Driver has no country code yet, sending scan country while connected");
+            setCountryCodeWhileConnected(best);
+        } else {
+            Log.d(TAG, "Scan country " + best + " is applied at the next disconnect");
+        }
+    }
+
+    private void setCountryCodeWhileConnected(String country) {
+        for (ActiveModeManager am : mAmmToReadyForChangeMap.keySet()) {
+            if (am instanceof ConcreteClientModeManager) {
+                if (((ConcreteClientModeManager) am).setCountryCode(country)) {
+                    return;
+                }
+                Log.d(TAG, "Failed to set country code while connected to " + country);
+            }
+        }
+    }
+
+    private static String getCountryFromInformationElements(ScanResult.InformationElement[] ies) {
+        if (ies == null) return null;
+        for (ScanResult.InformationElement ie : ies) {
+            if (ie == null || ie.id != EID_COUNTRY || ie.bytes == null || ie.bytes.length < 2) {
+                continue;
+            }
+            char c0 = Character.toUpperCase((char) ie.bytes[0]);
+            char c1 = Character.toUpperCase((char) ie.bytes[1]);
+            if (c0 < 'A' || c0 > 'Z' || c1 < 'A' || c1 > 'Z') return null;
+            String country = "" + c0 + c1;
+            // "XX" and "ZZ" are used by access points without a configured country.
+            if (country.equals("XX") || country.equals("ZZ")) return null;
+            return country;
+        }
+        return null;
+    }
+
+    /**
      * Method to get the received driver Country Code that being used in driver.
      *
      * @return Returns the local copy of the received driver Country Code or null if
@@ -480,6 +582,8 @@ public class WifiCountryCode {
         pw.println("mTelephonyCountryCode: " + mTelephonyCountryCode);
         pw.println("mTelephonyCountryTimestamp: " + mTelephonyCountryTimestamp);
         pw.println("mOverrideCountryCode: " + mOverrideCountryCode);
+        pw.println("mScanCountryCode: " + mScanCountryCode);
+        pw.println("mScanCountryTimestamp: " + mScanCountryTimestamp);
         pw.println("mAllCmmReadyTimestamp: " + mAllCmmReadyTimestamp);
         pw.println("isAllCmmReady: " + isAllCmmReady());
         pw.println("mAmmToReadyForChangeMap: " + mAmmToReadyForChangeMap);
@@ -520,6 +624,9 @@ public class WifiCountryCode {
         }
         if (mTelephonyCountryCode != null) {
             return mTelephonyCountryCode;
+        }
+        if (mScanCountryCode != null) {
+            return mScanCountryCode;
         }
         if (mDriverCountryCode != null) {
             // Returns driver country code since it may be different to WIFI_DEFAULT_COUNTRY_CODE

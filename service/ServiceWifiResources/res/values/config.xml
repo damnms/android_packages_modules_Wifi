@@ -881,4 +881,9 @@
     <!-- The world mode country code value definition in the wifi driver -->
     <string translatable="false" name="config_wifiDriverWorldModeCountryCode">00</string>
 
+    <!-- Derive the country code from the 802.11d Country element of nearby access points
+         when no other source (telephony, override) provides one. For devices without
+         telephony whose driver stays on its world mode otherwise. -->
+    <bool translatable="false" name="config_wifiCountryCodeFromScanResults">false</bool>
+
 </resources>

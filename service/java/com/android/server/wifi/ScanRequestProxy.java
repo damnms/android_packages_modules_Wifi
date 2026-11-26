@@ -147,6 +147,7 @@ public class ScanRequestProxy {
             if (mVerboseLoggingEnabled) {
                 Log.d(TAG, "Received " + scanResults.length + " scan results");
             }
+            mWifiInjector.getWifiCountryCode().updateCountryCodeFromScanResults(scanResults);
             // Only process full band scan results.
             if (WifiScanner.isFullBandScan(scanData.getScannedBandsInternal(), false)) {
                 // Store the last scan results & send out the scan completion broadcast.
