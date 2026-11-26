@@ -440,10 +440,14 @@ public class WifiCountryCode {
 
     /**
      * Derive the country code from the 802.11d Country element of nearby access points
-     * (config_wifiCountryCodeFromScanResults). A country is used when at least
-     * MIN_SCAN_COUNTRY_BSSIDS access points report it and more than half of all access
-     * points with a Country element agree; "XX" and "ZZ" are ignored. The last country is
-     * kept until another one wins. Override and telephony take precedence.
+     * (config_wifiCountryCodeFromScanResults). Only ISO 3166 codes count ("EU" and the
+     * user-assigned AA, QM-QZ, XA-XZ, ZZ are ignored). Without a country yet, the one with
+     * the most access points wins (at least MIN_SCAN_COUNTRY_BSSIDS, ties go to the
+     * strongest access point). A chosen country is kept while at least
+     * MIN_SCAN_COUNTRY_BSSIDS access points report it; another one replaces it only with
+     * more than half of the access points. Access points sold for another country keep
+     * their factory setting, so neighbours often report a mix. Override and telephony take
+     * precedence.
      *
      * Every beacon carries the Country element, so partial scans (e.g. the connected scans
      * on known channels) count as well.
@@ -456,6 +460,7 @@ public class WifiCountryCode {
             return;
         }
         Map<String, Set<String>> bssidsByCountry = new HashMap<>();
+        Map<String, Integer> bestRssiByCountry = new HashMap<>();
         int total = 0;
         for (ScanResult result : scanResults) {
             String country = getCountryFromInformationElements(result.informationElements);
@@ -466,20 +471,33 @@ public class WifiCountryCode {
                 bssidsByCountry.put(country, bssids);
             }
             if (bssids.add(result.BSSID)) total++;
+            Integer rssi = bestRssiByCountry.get(country);
+            if (rssi == null || result.level > rssi) bestRssiByCountry.put(country, result.level);
         }
         String best = null;
         int bestCount = 0;
         for (Map.Entry<String, Set<String>> entry : bssidsByCountry.entrySet()) {
-            if (entry.getValue().size() > bestCount) {
+            int count = entry.getValue().size();
+            if (count > bestCount || (count == bestCount && best != null
+                    && bestRssiByCountry.get(entry.getKey()) > bestRssiByCountry.get(best))) {
                 best = entry.getKey();
-                bestCount = entry.getValue().size();
+                bestCount = count;
             }
         }
-        if (best == null || bestCount < MIN_SCAN_COUNTRY_BSSIDS || bestCount * 2 <= total) {
-            if (DBG && total > 0) Log.d(TAG, "No scan country majority: " + bssidsByCountry);
+        if (best == null || bestCount < MIN_SCAN_COUNTRY_BSSIDS) {
+            if (DBG && total > 0) Log.d(TAG, "No scan country: " + bssidsByCountry);
             return;
         }
         if (best.equals(mScanCountryCode)) return;
+        if (mScanCountryCode != null) {
+            Set<String> current = bssidsByCountry.get(mScanCountryCode);
+            if (current != null && current.size() >= MIN_SCAN_COUNTRY_BSSIDS
+                    && bestCount * 2 <= total) {
+                if (DBG) Log.d(TAG, "Keeping scan country " + mScanCountryCode + ": "
+                        + bssidsByCountry);
+                return;
+            }
+        }
         Log.i(TAG, "Country code from scan results: " + best + " (" + bestCount + " of "
                 + total + " access points)");
         mScanCountryCode = best;
@@ -550,8 +568,12 @@ public class WifiCountryCode {
             char c1 = Character.toUpperCase((char) ie.bytes[1]);
             if (c0 < 'A' || c0 > 'Z' || c1 < 'A' || c1 > 'Z') return null;
             String country = "" + c0 + c1;
-            // "XX" and "ZZ" are used by access points without a configured country.
-            if (country.equals("XX") || country.equals("ZZ")) return null;
+            // Not a country: "EU" and the user-assigned codes (AA, QM-QZ, XA-XZ, ZZ; "XX"
+            // and "ZZ" come from access points without a configured country).
+            if (country.equals("EU") || country.equals("AA") || country.equals("ZZ")
+                    || c0 == 'X' || (c0 == 'Q' && c1 >= 'M')) {
+                return null;
+            }
             return country;
         }
         return null;
