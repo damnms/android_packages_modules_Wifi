@@ -886,4 +886,9 @@
          telephony whose driver stays on its world mode otherwise. -->
     <bool translatable="false" name="config_wifiCountryCodeFromScanResults">false</bool>
 
+    <!-- Whether WPA-PSK-SHA256 and WPA-EAP-SHA256 are added to PSK and EAP networks. Legacy
+         drivers that only accept PSK/802.1X reject the connect request when wpa_supplicant
+         picks a SHA256 AKM (e.g. on WPA2/WPA3 transition networks). -->
+    <bool translatable="false" name="config_wifiSha256KeyMgmtSupported">true</bool>
+
 </resources>

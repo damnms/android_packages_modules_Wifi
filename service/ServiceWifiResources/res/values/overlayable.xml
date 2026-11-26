@@ -242,6 +242,7 @@
           <item type="bool" name="config_wifiNetworkCentricQosPolicyFeatureEnabled" />
           <item type="string" name="config_wifiDriverWorldModeCountryCode" />
           <item type="bool" name="config_wifiCountryCodeFromScanResults" />
+          <item type="bool" name="config_wifiSha256KeyMgmtSupported" />
           <!-- Params from config.xml that can be overlayed -->
 
           <!-- Params from strings.xml that can be overlayed -->

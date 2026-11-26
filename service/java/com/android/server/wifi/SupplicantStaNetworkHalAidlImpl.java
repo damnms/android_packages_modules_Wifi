@@ -3520,6 +3520,12 @@ public class SupplicantStaNetworkHalAidlImpl {
     private BitSet addSha256KeyMgmtFlags(BitSet keyManagementFlags) {
         synchronized (mLock) {
             BitSet modifiedFlags = (BitSet) keyManagementFlags.clone();
+            // Some legacy drivers only accept the plain PSK/802.1X AKMs and reject
+            // the connect request when wpa_supplicant picks a SHA256 AKM.
+            if (!mContext.getResources().getBoolean(
+                    R.bool.config_wifiSha256KeyMgmtSupported)) {
+                return modifiedFlags;
+            }
             if (keyManagementFlags.get(WifiConfiguration.KeyMgmt.WPA_PSK)) {
                 modifiedFlags.set(WifiConfiguration.KeyMgmt.WPA_PSK_SHA256);
             }
